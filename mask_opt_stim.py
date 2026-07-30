@@ -1,11 +1,12 @@
-import os
+"""Utilities for isolating, aligning, and overlaying optical-stimulation patterns."""
+
 import numpy as np
-import tifffile as tif
 from skimage import exposure
 import cv2
 
 
 def extract_roi(frame, roi_size, center, roi_coords):
+    """Extract a centered or explicitly positioned rectangular region from one frame."""
     x, y = roi_coords
 
     if center:
@@ -22,6 +23,7 @@ def extract_roi(frame, roi_size, center, roi_coords):
 
 
 def roi_intensities(stack, center, roi_coords=(96, 96), roi_size=10):
+    """Compute the mean selected-ROI intensity across all frames of a stack."""
     intensities = []
 
     for frame in stack:
@@ -34,6 +36,7 @@ def roi_intensities(stack, center, roi_coords=(96, 96), roi_size=10):
 
 
 def remove_spikes(stack):
+    """Replace abrupt global-intensity spike frames using neighbouring frames."""
     signal = roi_intensities(stack, center=True)
     spikes_idx = []
 
@@ -65,6 +68,7 @@ def remove_spikes(stack):
 
 
 def create_masks(img_a, img_b):
+    """Register a mirrored camera pair and create matched binary heart masks."""
     img_a_uint8 = (img_a / 256).astype(np.uint8)
     img_a_flip = cv2.flip(img_a_uint8, 1)
 
@@ -128,6 +132,7 @@ def create_masks(img_a, img_b):
 
 
 def align_masks_apex(masks, transl, spatial_binning):
+    """Morphologically equalize and align four masks using their apex coordinates."""
     masks_to_check = [masks[2], masks[3]]
 
     max_ys = []
@@ -225,6 +230,7 @@ def align_masks_apex(masks, transl, spatial_binning):
 
 
 def translate_stack(stack, translation):
+    """Apply one fixed two-dimensional translation to every frame of a stack."""
     dx, dy = translation
     rows, cols = stack.shape[1:3]
 
@@ -242,6 +248,11 @@ def translate_stack(stack, translation):
 
 
 def build_pattern_mask(frame, heart_mask, min_area, percentile=95):
+    """Extract bright optical-stimulation regions within a heart mask.
+    
+    Foreground intensities are histogram-equalized, thresholded at the requested
+    percentile, and filtered by connected-component area.
+    """
     signal_pixels = frame[heart_mask]
     signal_pixels = signal_pixels[signal_pixels > 0]
 
@@ -273,6 +284,7 @@ def build_pattern_mask(frame, heart_mask, min_area, percentile=95):
 
 
 def build_contour_mask(aligned_mask, contour_value=100):
+    """Draw the external contour of an aligned binary mask into a new uint8 image."""
     contour_mask = np.zeros_like(aligned_mask, dtype=np.uint8)
     contours, _ = cv2.findContours(aligned_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     cv2.drawContours(contour_mask, contours, -1, contour_value, 1)
@@ -281,6 +293,11 @@ def build_contour_mask(aligned_mask, contour_value=100):
 
 def crop_before_scalebar(act, x_ratio=0.8, min_area=20):
 
+    """Remove a right-side scale-bar component from a rendered activation image.
+    
+    Connected components located beyond ``x_ratio`` of the image width are used
+    to determine the earliest safe horizontal crop position.
+    """
     act_grey = cv2.cvtColor(act, cv2.COLOR_BGR2GRAY)
     act_grey = cv2.normalize(act_grey, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
     _, binary = cv2.threshold(act_grey, 1, 255, cv2.THRESH_BINARY)
@@ -304,6 +321,7 @@ def crop_before_scalebar(act, x_ratio=0.8, min_area=20):
 
 
 def get_main_contour(binary_img):
+    """Return the largest external contour in a binary image, or ``None`` when absent."""
     contours, _ = cv2.findContours(binary_img, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     if not contours:
         return None
@@ -311,9 +329,7 @@ def get_main_contour(binary_img):
 
 
 def to_uint8_binary(img):
-    """
-    Porta una mask/grayscale a uint8 binaria 0/255
-    """
+    """Normalize an image when necessary and return a binary uint8 mask with values 0 and 255."""
     if img.dtype != np.uint8:
         img = cv2.normalize(img, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
 
@@ -322,9 +338,7 @@ def to_uint8_binary(img):
 
 
 def binarize_act(act):
-    """
-    Estrae una maschera binaria dell'oggetto presente in act
-    """
+    """Extract a binary object mask from a grayscale or BGR activation-map image."""
     if len(act.shape) == 3:
         gray = cv2.cvtColor(act, cv2.COLOR_BGR2GRAY)
     else:
@@ -335,21 +349,11 @@ def binarize_act(act):
     return binary
 
 
-def get_main_contour(binary_img):
-    contours, _ = cv2.findContours(binary_img, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    if not contours:
-        return None
-    return max(contours, key=cv2.contourArea)
-
-
 def rescale_pattern_mask_to_act(pattern_mask, contour_mask, act):
-    """
-    pattern_mask: mask 0/255 nello spazio della contour_mask
-    contour_mask: mask di riferimento con il contorno/oggetto
-    act: immagine finale su cui vuoi sovrapporre il pattern
-
-    ritorna:
-    - pattern_on_act: pattern_mask trasformata nello spazio di act
+    """Transform a pattern mask from reference-mask coordinates into activation-image coordinates.
+    
+    The main object bounding boxes in the reference contour and activation image
+    are matched by nearest-neighbour resizing and placement on an output canvas.
     """
     # binarizzazioni
     pattern_bin = to_uint8_binary(pattern_mask)
@@ -369,39 +373,40 @@ def rescale_pattern_mask_to_act(pattern_mask, contour_mask, act):
     x_r, y_r, w_r, h_r = cv2.boundingRect(cnt_ref)
     x_a, y_a, w_a, h_a = cv2.boundingRect(cnt_act)
 
-    # estraggo solo la regione utile della pattern mask nello spazio reference
+    # Extract the pattern region corresponding to the reference foreground.
     pattern_roi = pattern_bin[y_r:y_r + h_r, x_r:x_r + w_r]
 
-    # riscalo la pattern mask alla dimensione dell'oggetto in act
+    # Resize the pattern to the activation-map foreground dimensions.
     pattern_resized = cv2.resize(pattern_roi, (w_a, h_a), interpolation=cv2.INTER_NEAREST)
 
-    # canvas finale con size di act
+    # Create a target canvas with the activation-map dimensions.
     pattern_on_act = np.zeros(act_bin.shape, dtype=np.uint8)
 
-    # inserisco la mask nella posizione dell'oggetto in act
+    # Place the resized pattern at the activation-map foreground position.
     pattern_on_act[y_a:y_a + h_a, x_a:x_a + w_a] = pattern_resized
 
     return pattern_on_act
 
 
 def overlay_pattern_in_blue(act_aligned, pattern_mask, alpha=0.5):
+    """Alpha-blend a binary stimulation pattern in blue over an activation image.
+    
+    Grayscale and floating-point inputs are converted to display-ready BGR uint8
+    before blending.
     """
-    act_aligned: immagine allineata, grayscale o BGR
-    pattern_mask: maschera 0/255
-    """
-    # porto act in BGR se è grayscale
+    # Convert grayscale activation maps to BGR for colour overlay.
     if len(act_aligned.shape) == 2:
         act_rgb = cv2.cvtColor(act_aligned, cv2.COLOR_GRAY2BGR)
     else:
         act_rgb = act_aligned.copy()
 
-    # se act è float, lo porto in uint8 per visualizzazione
+    # Convert floating-point images to uint8 for display.
     if act_rgb.dtype != np.uint8:
         act_rgb = cv2.normalize(act_rgb, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
 
     mask_bool = pattern_mask > 0
 
-    # OpenCV usa BGR: blu = (255, 0, 0)
+    # OpenCV uses BGR channel order; blue is (255, 0, 0).
     blue = np.array([255, 0, 0], dtype=np.float32)
 
     out = act_rgb.astype(np.float32)
@@ -412,6 +417,7 @@ def overlay_pattern_in_blue(act_aligned, pattern_mask, alpha=0.5):
 
 def read_logfile(info_path, frame_rate):
 
+    """Parse experiment-phase durations from a log and convert them to frame counts."""
     logfile_infos = {}
     in_experiment_phases_section = False
     with open(info_path, 'r') as file:
@@ -444,114 +450,4 @@ def read_logfile(info_path, frame_rate):
                     break
 
     return logfile_infos
-
-if __name__ == '__main__':
-    frame_rate = 996.3
-
-    parent_path = '/Volumes/vale1TB/good_data/2026-03-04'
-    #file_paths = [os.path.join(parent_path, f'CAM{i}.tif') for i in range(1, 5)]
-    #act_paths = [os.path.join(parent_path, f'activation{i}.png') for i in range(1, 5)]
-    act_paths = [f'/Users/vale/Desktop/line_{i}.png' for i in range(1, 5)]
-
-    masks_path = [os.path.join('/Volumes/vale1TB/good_data/2026-03-04/Experiment 8/85deg', f'mask{i}.tiff') for i in range(1, 5)]
-    pattern_mask_path = [os.path.join(parent_path, f'new_mask_{i}.png') for i in range(1, 5)]
-
-    """info_path = os.path.join(parent_path, 'Experiment info.txt')
-    log_infos = read_logfile(info_path, frame_rate)
-    opt_stim_frame = np.round(log_infos["pre stimulation frames"] / frame_rate)"""
-    opt_stim_frame = 1001
-    min_area = 100
-
-    data = []
-    activation = []
-    pattern_mask = []
-    masks = []
-    """for i in range(4):
-        act = cv2.imread(act_paths[i]).astype(np.float32)
-        activation.append(act)
-        pattern = cv2.imread(pattern_mask_path[i], cv2.IMREAD_GRAYSCALE)
-        pattern_mask.append(pattern)
-        stack = tif.imread(file_paths[i]).astype(np.float32)
-        data.append(stack)
-        mask = cv2.imread(masks_path[i], cv2.IMREAD_GRAYSCALE)
-        masks.append(mask)
-        
-        stack_cor = remove_spikes(stack)
-        data.append(stack_cor)
-
-    s_bin_factor = 192 / data[0].shape[1]
-    mask1, mask3, translation1 = create_masks(data[0][0], data[2][0])
-    mask2, mask4, translation2 = create_masks(data[1][0], data[3][0])
-
-    masks = [mask1, mask2, mask3, mask4]
-    translations = [translation1, translation2, [0, 0], [0, 0]]
-
-    _, mask_1_al, mask_2_al, mask_3_al, mask_4_al, translations, y_0 = align_masks_apex(masks, translations, s_bin_factor)
-
-    masks_aligned = [mask_1_al, mask_2_al, mask_3_al, mask_4_al]
-    
-    masks_aligned = masks
-    for idx, dat in enumerate(data):
-        translated_stack = translate_stack(dat, translations[idx])
-        stack = translated_stack * masks_aligned[idx][np.newaxis, :, :]
-        
-        mean_img = np.mean(stack, axis=0)
-        mean_img[mean_img == 0] = 1
-        var = stack / mean_img[np.newaxis, :, :]
-        frame = var[opt_stim_frame]
-
-        heart_mask = masks_aligned[idx].astype(bool)
-        pattern_mask = build_pattern_mask(frame, heart_mask, min_area, 85)
-        cv2.imwrite(os.path.join(parent_path, f'pattern_mask{idx+1}.png'), pattern_mask)
-        #contour_mask = build_contour_mask(masks_aligned[idx], contour_value=100)
-        #cv2.imwrite(os.path.join(parent_path, f"pattern_mask_{idx + 1}.png"), pattern_mask)
-
-        act = activation[idx]
-        act_cropped, _ = crop_before_scalebar(act)
-        pattern_aligned = rescale_pattern_mask_to_act(pattern_mask[idx], contour_mask, act_cropped)
-
-        length_act, width_act = act_cropped.shape[:2]
-        length_pattern, width_pattern = act_cropped.shape[:2]
-
-        if length_act != length_pattern or width_act != width_pattern:
-            length = min(length_act, length_pattern)
-            width = min(width_act, width_pattern)
-            act_cropped = act_cropped[:length, :width]
-
-            pattern_aligned = pattern_aligned[:length, :width]
-
-        zero = act_cropped == 0
-        pattern_aligned[zero[..., 2]] = 0
-        overlay = overlay_pattern_in_blue(act_cropped, pattern_aligned, 0.7)
-
-        cv2.imwrite(os.path.join(parent_path, f"overlay{idx+1}.png"), overlay)
-        # print('ciao')"""
-    for i in range(4):
-        act = cv2.imread(act_paths[i]).astype(np.float32)
-        pattern_mask = cv2.imread(pattern_mask_path[i], cv2.IMREAD_GRAYSCALE)
-        mask = cv2.imread(masks_path[i], cv2.IMREAD_GRAYSCALE)
-        contour_mask = build_contour_mask(mask, contour_value=100)
-        heart_mask = mask.astype(bool)
-        act_cropped, _ = crop_before_scalebar(act)
-        pattern_aligned = rescale_pattern_mask_to_act(pattern_mask, contour_mask, act_cropped)
-
-        length_act, width_act = act_cropped.shape[:2]
-        length_pattern, width_pattern = act_cropped.shape[:2]
-
-        if length_act != length_pattern or width_act != width_pattern:
-            length = min(length_act, length_pattern)
-            width = min(width_act, width_pattern)
-            act_cropped = act_cropped[:length, :width]
-
-            pattern_aligned = pattern_aligned[:length, :width]
-
-        zero = act_cropped == 0
-        pattern_aligned[zero[..., 2]] = 0
-        overlay = overlay_pattern_in_blue(act_cropped, pattern_aligned, 0.7)
-        cv2.imwrite(f"overlay{i + 1}.png", overlay)
-        # cv2.imwrite(os.path.join(parent_path, f"overlay{i+ 1}.png"), overlay)
-
-
-
-
 

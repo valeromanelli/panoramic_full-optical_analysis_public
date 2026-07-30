@@ -1,3 +1,5 @@
+"""Reusable PyQt6 widgets for video playback, ROI interaction, signal plots, and map export."""
+
 import math
 import os
 import imageio
@@ -10,15 +12,26 @@ from PyQt6.QtWidgets import QMenu, QMainWindow, QWidget, QVBoxLayout, QPushButto
     QMessageBox, QFormLayout, QLabel, QLineEdit
 from matplotlib import pyplot as plt
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
-from matplotlib.colors import LinearSegmentedColormap, BoundaryNorm
+from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.figure import Figure
 import tifffile as tiff
 import cv2
-from ftn_delete_baseline import SelectBaselinePointWindow
 
 
 class CustomVideoWidget(pg.ImageView):
+    """PyQtGraph video widget with synchronized navigation and export actions."""
     def __init__(self, size, fps, id_cam):
+        """Configure a camera-specific video viewer.
+        
+        Parameters
+        ----------
+        size : sequence[int]
+            Fixed widget width and height in pixels.
+        fps : float
+            Frame rate used when exporting MP4 video.
+        id_cam : int
+            One-based camera identifier used in titles and output filenames.
+        """
         super().__init__()
         self.size = size
         self.fps = fps
@@ -38,18 +51,23 @@ class CustomVideoWidget(pg.ImageView):
         self.frame_selection_window = None
 
     def clear_widget(self):
+        """Clear the displayed image sequence from the video viewer."""
         self.clear()
 
     def update_self_stack(self, stack):
+        """Store the RGB frame stack used by playback and export actions."""
         self.stack = stack
 
     def set_image(self, frame):
+        """Display a frame stack in the underlying PyQtGraph ``ImageView``."""
         self.setImage(frame)
 
     def set_current_index(self, frame_index):
+        """Move the video viewer to a specified frame index."""
         self.setCurrentIndex(frame_index)
 
     def open_context_menu(self, position):
+        """Open export actions for the full video, a selected range, or individual frames."""
         menu = QMenu()
 
         save_video_menu = QMenu("Save Video", self)
@@ -75,11 +93,13 @@ class CustomVideoWidget(pg.ImageView):
         menu.exec(self.mapToGlobal(position))
 
     def save_image_step(self):
+        """Open the dialog for exporting regularly spaced frames from the stored stack."""
         self.frame_selection_window = FrameSelectionWindow(self.stack.shape[0], self.id_cam)
         self.frame_selection_window.save_parameters_signal.connect(self.save_selected_frames_step)
         self.frame_selection_window.show()
 
     def save_selected_frames_step(self, start_frame, num_frames, step):
+        """Export a regularly spaced sequence of frames as camera-labelled PNG files."""
         selected_indices = np.arange(start_frame, start_frame + num_frames * step, step)
 
         folder = QFileDialog.getExistingDirectory(self, "Select Directory to Save Frames")
@@ -94,6 +114,7 @@ class CustomVideoWidget(pg.ImageView):
         QMessageBox.information(self, "Success", f"{len(selected_indices)} frames saved successfully!")
 
     def save_full_video(self):
+        """Encode the stored RGB stack as an upscaled MP4 video with frame-time labels."""
         file_path, _ = QFileDialog.getSaveFileName(
             self,
             "Save Video",
@@ -110,7 +131,7 @@ class CustomVideoWidget(pg.ImageView):
         scale_factor = 4
         new_size = (width * scale_factor, height * scale_factor)
 
-        # Codificatore video: MP4 (H264) - usa 'mp4v' se non funziona
+        # Use the broadly supported MPEG-4 Part 2 codec through OpenCV.
         fourcc = cv2.VideoWriter_fourcc(*'mp4v')
 
         # Inizializza il writer
@@ -119,7 +140,7 @@ class CustomVideoWidget(pg.ImageView):
         for i in range(num_frames):
             frame = self.stack[i]
 
-            # OpenCV usa BGR, quindi convertiamo da RGB a BGR
+            # OpenCV expects BGR frames rather than RGB frames.
             frame_bgr = cv2.cvtColor(frame.astype(np.uint8), cv2.COLOR_RGB2BGR)
             frame_bgr = cv2.resize(frame_bgr, new_size, interpolation=cv2.INTER_NEAREST)
 
@@ -144,16 +165,19 @@ class CustomVideoWidget(pg.ImageView):
         QMessageBox.information(self, "Video Saved", "Video Correctly Saved!")
 
     def save_selected_frames(self):
+        """Open a viewer in which the user selects a contiguous range for video export."""
         stack_to_show = np.swapaxes(self.stack, 1, 2)
         self.select_frames_window = SelectFramesWindow(stack_to_show, self.size, self.id_cam)
         self.select_frames_window.frame_range_selected_signal.connect(self.generate_video)
         self.select_frames_window.show()
 
     def generate_video(self, starting_index, ending_index):
+        """Restrict the current stack to the selected interval and invoke MP4 export."""
         self.stack = self.stack[starting_index:ending_index]
         self.save_full_video()
 
     def save_image(self):
+        """Save the currently displayed RGB frame as a PNG image."""
         index = self.currentIndex
         frame_to_save = self.stack[index]
 
@@ -170,8 +194,10 @@ class CustomVideoWidget(pg.ImageView):
 
 
 class FrameSelectionWindow(QWidget):
+    """Dialog for specifying the first frame, count, and stride of PNG exports."""
     save_parameters_signal = pyqtSignal(int, int, int)
     def __init__(self, numb_frames, id_cam):
+        """Build the frame-stride selection form for one camera stack."""
         super().__init__()
         self.numb_frames = numb_frames
         self.id_cam = id_cam
@@ -204,12 +230,17 @@ class FrameSelectionWindow(QWidget):
         self.setLayout(layout)
 
     def _create_input_row(self, label, line_edit):
+        """Create a horizontal label-and-input row used by the frame-selection form."""
         row = QHBoxLayout()
         row.addWidget(label)
         row.addWidget(line_edit)
         return row
 
     def save_parameters(self):
+        """Validate frame-selection values, emit them, and close the dialog.
+        
+        The requested regularly spaced indices must remain within the available stack.
+        """
         if int(self.start_frame_input.text()) < 0:
             QMessageBox.critical(self, "Error", "Start frame must be a non-negative integer.")
             return
@@ -227,8 +258,10 @@ class FrameSelectionWindow(QWidget):
 
 
 class SelectFramesWindow(QMainWindow):
+    """Video window used to select the start and end of a contiguous export interval."""
     frame_range_selected_signal = pyqtSignal(int, int)
     def __init__(self, stack, video_view_size, id_cam):
+        """Display a stack and create controls for recording its start and end indices."""
         super().__init__()
         self.stack = stack
         self.video_view_size = video_view_size
@@ -274,14 +307,17 @@ class SelectFramesWindow(QMainWindow):
         self.confirm_choice.clicked.connect(self.save_selected_frames)
 
     def set_starting_frame(self):
+        """Record the frame currently displayed as the beginning of the selected interval."""
         self.starting_index = self.video_view.currentIndex
         self.starting_frame.setText(str(self.starting_index))
 
     def set_ending_frame(self):
+        """Record the frame currently displayed as the end of the selected interval."""
         self.ending_index = self.video_view.currentIndex
         self.ending_frame.setText(str(self.ending_index))
 
     def save_selected_frames(self):
+        """Validate and emit the selected half-open frame interval, then close the window."""
         if self.starting_index is None or self.ending_index is None:
             QMessageBox.critical(self, "Error", "Please select both starting and ending frames.")
             return
@@ -295,9 +331,11 @@ class SelectFramesWindow(QMainWindow):
 
 
 class CustomImageWidget(pg.ImageView):
+    """Camera image widget that forwards mouse events and exports raw or processed stacks."""
     mouse_clicked_signal = pyqtSignal(object)
     mouse_moved_signal = pyqtSignal(object)
     def __init__(self, size):
+        """Configure a fixed-size image view with custom mouse and context-menu handling."""
         super().__init__()
 
         self.setFixedSize(QSize(size[0], size[1]))
@@ -317,12 +355,15 @@ class CustomImageWidget(pg.ImageView):
         self.getView().scene().sigMouseMoved.connect(self.mouse_moved)
 
     def mouse_clicked(self, event):
+        """Forward a PyQtGraph scene click to the main ROI-selection workflow."""
         self.mouse_clicked_signal.emit(event)
 
     def mouse_moved(self, event):
+        """Forward scene mouse movement to the main ROI-preview workflow."""
         self.mouse_moved_signal.emit(event)
 
     def open_context_menu(self, position):
+        """Open TIFF export actions for the raw and processed camera stacks."""
         menu = QMenu()
         action1 = QAction("Save Raw Data", self)
         action2 = QAction("Save Processed Data", self)
@@ -336,6 +377,7 @@ class CustomImageWidget(pg.ImageView):
         menu.exec(self.mapToGlobal(position))
 
     def save_raw_data(self):
+        """Save the stored raw camera stack as a grayscale TIFF file."""
         file_path, _ = QFileDialog.getSaveFileName(
             self,
             "Save Image",
@@ -350,6 +392,7 @@ class CustomImageWidget(pg.ImageView):
                 QMessageBox.critical(self, "Error", f"Error in Saving Image Stack:\n{e}")
 
     def save_processed_data(self):
+        """Save the stored processed camera stack as a grayscale TIFF file."""
         file_path, _ = QFileDialog.getSaveFileName(
             self,
             "Save Processed Image",
@@ -364,30 +407,38 @@ class CustomImageWidget(pg.ImageView):
                 QMessageBox.critical(self, "Error", f"Error in Saving Processed Image Stack:\n{e}")
 
     def set_mouse_enabled(self, enabled):
+        """Toggle image panning so mouse gestures can instead be used for ROI drawing."""
         self.getView().setMouseEnabled(x=not enabled, y=not enabled)
 
     def map_scene_to_view(self, pos):
+        """Convert scene coordinates from a mouse event into image-view coordinates."""
         return self.getView().mapSceneToView(pos)
 
     def remove_item(self, roi):
+        """Remove an ROI or other graphics item from the image view."""
         self.getView().removeItem(roi)
 
     def add_item(self, roi):
+        """Add an ROI or other graphics item to the image view."""
         self.getView().addItem(roi)
 
     def update_self_stack(self, stack_to_show, processed_stack):
+        """Store the raw display stack and the processed stack used by export actions."""
         self.image_stack = stack_to_show
         self.processed_stack = processed_stack
 
     def clear_widget(self, roi):
+        """Remove an optional ROI and clear the displayed image data."""
         if roi is not None:
             self.remove_item(roi)
         self.clear()
 
 
 class CustomPlotWidget(pg.PlotWidget):
+    """Signal plot with context-menu actions for zooming, interval selection, and CSV export."""
     range_selected_signal = pyqtSignal(int, int)
     def __init__(self, height, cam_idx, processed, parent=None):
+        """Configure a camera-specific raw or processed signal plot."""
         super().__init__(parent)
         self.setBackground('w')
         self.getPlotItem().getAxis('bottom').setPen(pg.mkPen(color='black'))
@@ -409,14 +460,17 @@ class CustomPlotWidget(pg.PlotWidget):
         self.customContextMenuRequested.connect(self.open_context_menu)
 
     def clear_all(self):
+        """Remove all curves and graphical items from the signal plot."""
         self.clear()
 
     def plot_signal(self, signal, width):
+        """Store and plot a one-dimensional signal using the requested line width."""
         self.signal = signal
         self.width = width
         self.plot(self.signal, pen=pg.mkPen(color='b', width=width))
 
     def open_context_menu(self, position):
+        """Open actions for inspecting the signal in a larger window or exporting it to CSV."""
         menu = QMenu()
         action1 = QAction("Zoom Plot", self)
         action2 = QAction("Save Data", self)
@@ -430,12 +484,14 @@ class CustomPlotWidget(pg.PlotWidget):
         menu.exec(self.mapToGlobal(position))
 
     def zoom_plot(self):
+        """Open a ``ZoomWindow`` for the current signal and forward selected intervals."""
         if self.signal is not None:
             self.zoom_window = ZoomWindow(self.signal, self.width, self.cam_idx, self.processed)
             self.zoom_window.range_selected_signal.connect(self.emit_the_other_signal)
             self.zoom_window.show()
 
     def save_data(self):
+        """Save the current one-dimensional signal as a comma-separated text file."""
         file_path, _ = QFileDialog.getSaveFileName(
             self,
             "Save Data",
@@ -450,12 +506,15 @@ class CustomPlotWidget(pg.PlotWidget):
                 QMessageBox.critical(self, "Error", f"Error in Saving Data:\n{e}")
 
     def emit_the_other_signal(self, x_min, x_max):
+        """Forward a selected frame interval through ``range_selected_signal``."""
         self.range_selected_signal.emit(x_min, x_max)
 
 
 class ZoomWindow(QMainWindow):
+    """Expanded signal viewer that optionally enables interval selection for processing."""
     range_selected_signal = pyqtSignal(int, int)
     def __init__(self, signal, width, cam_idx, processed):
+        """Create the enlarged signal plot and, for raw CAM 1 data, processing controls."""
         super().__init__()
         self.signal = signal
         self.width = width
@@ -495,12 +554,14 @@ class ZoomWindow(QMainWindow):
             self.elaborate_signal_btn.clicked.connect(self.confirm_processing)
 
     def show_region(self):
+        """Toggle visibility of the movable interval-selection region."""
         if self.region.isVisible():
             self.region.setVisible(False)
         else:
             self.region.setVisible(True)
 
     def confirm_processing(self):
+        """Round the selected interval to frame indices and emit it for preprocessing."""
         self.x_min, self.x_max = self.region.getRegion()
         self.x_min = math.floor(self.x_min)
         self.x_max = math.ceil(self.x_max)
@@ -509,20 +570,25 @@ class ZoomWindow(QMainWindow):
         self.range_selected_signal.emit(self.x_min, self.x_max)
 
     def proceed_with_processing(self, selected_points):
+        """Forward selected baseline points with the current interval and close the window."""
         self.range_selected_signal.emit(selected_points, self.x_min, self.x_max)
         #self.range_selected_signal.emit(x_min, x_max)
         self.close()
 
 
 class RectSelector(pg.RectROI):
+    """Red rectangular ROI item used to mark a camera image region."""
     def __init__(self, pos, size):
+        """Create a non-interactive rectangular ROI at the supplied position and size."""
         super().__init__(pos, size, pen={'color': 'r', 'width': 2})
         self.setZValue(10)
         self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)  # Non modificabile
 
 
 class ColorMapWidget(QGroupBox):
+    """Matplotlib-backed widget for displaying and exporting scalar TTP, APA, or APD maps."""
     def __init__(self, colormap, plot_type):
+        """Create a hidden map canvas with the supplied colormap and camera title."""
         super().__init__()
         self.colormap = colormap
         self.plot_type = plot_type
@@ -547,6 +613,7 @@ class ColorMapWidget(QGroupBox):
         group_layout.addWidget(self.canvas, stretch=1)
 
     def open_context_menu(self, position):
+        """Open CSV and PNG export actions for the currently displayed scalar map."""
         menu = QMenu()
         action1 = QAction("Save Data", self)
         action2 = QAction("Save Image", self)
@@ -560,6 +627,7 @@ class ColorMapWidget(QGroupBox):
         menu.exec(self.mapToGlobal(position))
 
     def save_data(self):
+        """Save the underlying scalar map as a CSV file."""
         file_path, _ = QFileDialog.getSaveFileName(
             self,
             "Save CSV file",
@@ -567,7 +635,7 @@ class ColorMapWidget(QGroupBox):
             "CSV Files (*.csv)"
         )
 
-        if file_path:  # se l'utente non ha annullato
+        if file_path:
             try:
                 np.savetxt(file_path, self.value_map, delimiter=",", fmt="%.6f")
                 QMessageBox.information(self, "Success", "Data Correctly Saved!")
@@ -575,6 +643,7 @@ class ColorMapWidget(QGroupBox):
                 QMessageBox.critical(self, "Error", str(e))
 
     def save_image(self):
+        """Save the rendered scalar map and colorbar as a high-resolution PNG."""
         file_path, _ = QFileDialog.getSaveFileName(
             self,
             "Save PNG file",
@@ -584,13 +653,17 @@ class ColorMapWidget(QGroupBox):
 
         if file_path:
             try:
-                # Salvataggio immagine (scala di grigi)
+                # Save the currently rendered map.
                 self.fig.savefig(file_path, dpi=300, facecolor=self.fig.get_facecolor(), bbox_inches='tight', pad_inches=0)
                 QMessageBox.information(self, "Success", "Data Correctly Saved!")
             except Exception as e:
                 QMessageBox.critical(self, "Error", str(e))
 
     def update_colormap(self, value_map, v_min, v_max):
+        """Render a scalar map using shared minimum and maximum display limits.
+        
+        Zero-valued pixels are treated as invalid background and displayed as ``NaN``.
+        """
         self.value_map = value_map
         value_map[value_map == 0] = np.nan
 
@@ -614,11 +687,14 @@ class ColorMapWidget(QGroupBox):
         return v_min, v_max
 
     def clear_widget(self):
+        """Hide the map canvas until new scalar data are available."""
         self.canvas.setVisible(False)
 
 
 class ActivationMapWidget(QGroupBox):
+    """Widget for activation-time maps with optional isochrone contours and export tools."""
     def __init__(self, colors, gb_size, plot_type):
+        """Create the activation-map canvas, title, and contextual export menu."""
         super().__init__()
         self.colors = colors
         self.plot_type = plot_type
@@ -643,6 +719,7 @@ class ActivationMapWidget(QGroupBox):
         group_layout.addWidget(self.canvas, stretch=1)
 
     def open_context_menu(self, position):
+        """Open actions for CSV export, PNG export, and standalone isochrone export."""
         menu = QMenu()
 
         # --- Save Data
@@ -670,6 +747,7 @@ class ActivationMapWidget(QGroupBox):
         menu.exec(self.mapToGlobal(position))
 
     def save_data(self):
+        """Save the current activation values in their stored frame-based representation."""
         file_path, _ = QFileDialog.getSaveFileName(
             self,
             "Save CSV file",
@@ -677,7 +755,7 @@ class ActivationMapWidget(QGroupBox):
             "CSV Files (*.csv)"
         )
 
-        if file_path:  # se l'utente non ha annullato
+        if file_path:
             try:
                 np.savetxt(file_path, self.value_map, delimiter=",", fmt="%.6f")
                 QMessageBox.information(self, "Success", "Data Correctly Saved!")
@@ -685,6 +763,7 @@ class ActivationMapWidget(QGroupBox):
                 QMessageBox.critical(self, "Error", str(e))
 
     def save_image(self, include_cbar=True):
+        """Save the rendered activation map, optionally excluding the colorbar."""
         file_path, _ = QFileDialog.getSaveFileName(
             self, "Save PNG file", "", "PNG Files (*.png)"
         )
@@ -696,7 +775,7 @@ class ActivationMapWidget(QGroupBox):
                 # Salva la figura così com’è (con colorbar)
                 self.fig.savefig(file_path, dpi=300, bbox_inches="tight")
             else:
-                # Rimuovi momentaneamente la colorbar, salva, poi ripristina
+                # Temporarily hide the colorbar, save the image, and restore it.
                 if hasattr(self, "cbar"):
                     self.cbar.remove()
                     self.canvas.draw()
@@ -718,6 +797,7 @@ class ActivationMapWidget(QGroupBox):
             QMessageBox.critical(self, "Error", str(e))
 
     def save_isochrone(self):
+        """Export black isochrone contours over a transparent white heart silhouette."""
         file_path, _ = QFileDialog.getSaveFileName(
             self, "Save Isochrone PNG", "", "PNG Files (*.png)"
         )
@@ -725,8 +805,8 @@ class ActivationMapWidget(QGroupBox):
             return
 
         try:
-            vm = self.value_map  # matrice con NaN fuori dal cuore
-            mask = np.isfinite(vm)  # True dove c'è il cuore
+            vm = self.value_map  # NaN values identify pixels outside the heart.
+            mask = np.isfinite(vm)
 
             fig, ax = plt.subplots()
             ax.axis("off")
@@ -735,7 +815,7 @@ class ActivationMapWidget(QGroupBox):
             # RGBA: bianco con alpha=1 dove mask True, alpha=0 altrove
             rgba = np.zeros((vm.shape[0], vm.shape[1], 4), dtype=float)
             rgba[..., 0:3] = 1.0  # R,G,B = 1 (bianco)
-            rgba[..., 3] = mask.astype(float)  # A = 1 dentro il cuore, 0 fuori
+            rgba[..., 3] = mask.astype(float)  # Transparent outside the heart.
 
             ax.imshow(rgba, origin="upper")  # stessa origine della vista nel widget
 
@@ -754,6 +834,11 @@ class ActivationMapWidget(QGroupBox):
             QMessageBox.critical(self, "Error", str(e))
 
     def update_colormap(self, value_map, frame_rate, v_min, v_max, show_contours=False, step=1):
+        """Convert activation delays from frames to milliseconds and render the map.
+        
+        Optional contours are drawn at the requested millisecond step. The method
+        updates the canvas and returns the converted display limits.
+        """
         self.value_map = value_map
         value_map = (value_map / frame_rate) * 1000
         v_min = (v_min/frame_rate) * 1000
@@ -765,8 +850,10 @@ class ActivationMapWidget(QGroupBox):
         self.ax = self.fig.subplots(1, 1)
         self.ax.axis('off')
 
-        level_values = np.arange(v_min, v_max + 1, 1) #TODO: da cambiare a 0.5 se vuoi 0.5 e anche -3 a n_levels
-        n_levels = len(level_values) - 2
+        if step <= 0:
+            raise ValueError("Isochrone step must be greater than zero.")
+        level_values = np.arange(v_min, v_max + step, step)
+        n_levels = max(2, len(level_values) - 1)
 
         if show_contours:
             vm = np.clip(value_map, v_min, v_max)

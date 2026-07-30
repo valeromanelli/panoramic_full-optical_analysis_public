@@ -1,9 +1,9 @@
+"""Numerical operations for fusing camera signals and computing maps on reconstructed meshes."""
+
 import numpy as np
 import ftn_extract_image_parameters as extimpar
 from scipy.signal import correlate
 from scipy.interpolate import interp1d
-import pyvista as pv
-import pickle as pkl
 from scipy.stats import mode
 from collections.abc import Iterable
 import os
@@ -11,6 +11,12 @@ from collections import defaultdict
 
 
 def mesh_with_values(mesh, dicts, pixel_intensities_tot, frames_number):
+    """Fuse temporal pixel signals from four cameras into one signal per mesh vertex.
+    
+    Camera contributions are combined using the visibility weights stored in the
+    point-to-pixel dictionaries. Vertices without valid contributions receive a
+    zero-valued temporal sequence.
+    """
     vert_3d = list(mesh.points)
     rounded_vertices = [(x, y, round(z)) for x, y, z in vert_3d]
     values = []
@@ -55,6 +61,12 @@ def mesh_with_values(mesh, dicts, pixel_intensities_tot, frames_number):
 
 
 def compute_activation_times_3d(values, reference_signal):
+    """Estimate beat-wise activation delays for all mesh vertices by cross-correlation.
+    
+    Vertex signals are inverted, interpolated at 0.1-frame resolution, and aligned
+    to the reference signal within a bounded lag range. A discontinuity-based
+    heuristic removes one side of extreme delay outliers.
+    """
     values = np.array(values)
     T = values.shape[1]
     window = 40
@@ -72,7 +84,7 @@ def compute_activation_times_3d(values, reference_signal):
         start_cross = int(max(0, t - window))
         end_cross = int(min(T, t + frame_interval - window))
 
-        if end_cross - start_cross < 6: #perchè 6?
+        if end_cross - start_cross < 6:  # Require enough samples for stable interpolation.
             continue
 
         dt = 1.0
@@ -100,16 +112,15 @@ def compute_activation_times_3d(values, reference_signal):
         activation_values = np.array(activation_values)
         activation_rounded = np.round(activation_values, decimals=1)
         activation_values -= np.nanmin(activation_rounded)
-        # trovo la soglia mettendo in ordine i valori dell'attivazione e mettendola quando l'incremento tra i valori > 2
-        # (che è quello che succede quando ci sono i valori outliers) --> check il senso del due e se è meglio 1.5
+        # Detect a large gap in the sorted delays and use it as an outlier boundary.
         activation_values_sorted = np.sort(activation_values)
         diffs = np.diff(activation_values_sorted)
         threshold_index = np.where(diffs > 1.5)
         threshold_index_0 = threshold_index[0]
         threshold = activation_values_sorted[threshold_index_0]
 
-        if len(threshold > 0):
-            if threshold_index_0[0] > 10000: #atenzione che ho cambiato
+        if threshold.size > 0:
+            if threshold_index_0[0] > 10000:
                 act_filt = np.where(activation_values > threshold[0], np.nan, activation_values)
             else:
                 act_filt = np.where(activation_values < threshold[0], np.nan, activation_values)
@@ -122,6 +133,7 @@ def compute_activation_times_3d(values, reference_signal):
 
 
 def ap_video(values, mesh, n_frames, video_dir):
+    """Save one VTK mesh per frame with the corresponding vertex signal values attached."""
     values_array = np.array(values)
 
     for t in range(n_frames):
@@ -133,6 +145,11 @@ def ap_video(values, mesh, n_frames, video_dir):
 
 
 def extract_maps_from_3d(stack_2d, h_threshold_value, frame_rate, apd_percentage):
+    """Compute TTP, APA, and APD for every temporal mesh-vertex signal.
+    
+    Rows containing only invalid or constant data remain ``NaN``. Detected pacing
+    events are aggregated by mode and map outliers are removed before rounding.
+    """
     stack = np.array(stack_2d)
     n_signals, n_frames = stack.shape
 
@@ -198,10 +215,12 @@ def extract_maps_from_3d(stack_2d, h_threshold_value, frame_rate, apd_percentage
 
 
 def is_list_like(x):
+    """Return ``True`` for iterable non-string objects."""
     return isinstance(x, Iterable) and not isinstance(x, (str, bytes))
 
 
 def get_h_threshold_value(h_threshold_value, phase):
+    """Select the phase-specific peak-distance threshold when multiple values are supplied."""
     if is_list_like(h_threshold_value):
         if phase == "pre stim":
             h_threshold_value = h_threshold_value[0]
@@ -216,6 +235,7 @@ def get_h_threshold_value(h_threshold_value, phase):
 
 
 def vertex_adjacency(mesh):
+    """Build an undirected vertex-neighbour mapping from the polygon faces of a mesh."""
     adjacency = defaultdict(set)
 
     faces = mesh.faces.reshape(-1, mesh.faces[0] + 1)
@@ -235,24 +255,26 @@ def vertex_adjacency(mesh):
 
 
 def mean_filter_vertex_values(adjacency, values): #one-ring mneighobors
+    """Average every vertex sequence with the sequences of its one-ring neighbours."""
     filtered = np.zeros_like(values)
 
     for v in range(len(values)):
         neigh = adjacency[v]  # neigh sta per neighbors
-        group = [np.array(values[v])] + [np.array(values[n]) for n in neigh]  # (in questa riga più se stesso)
+        group = [np.array(values[v])] + [np.array(values[n]) for n in neigh]  # Include the central vertex.
         filtered[v] = np.mean(group, axis=0)
 
     return filtered
 
 
 def two_ring_neighbors(adjacency, v):
+    """Return vertices exactly two edges away from a specified mesh vertex."""
     one = adjacency[v]
     two = set()
 
     for n in one:
         two.update(adjacency[n])
 
-    # rimuovi il vertice centrale e i vicini diretti
+    # Exclude the central vertex and direct neighbours from the second ring.
     two.discard(v)
     two -= one
 
@@ -260,16 +282,17 @@ def two_ring_neighbors(adjacency, v):
 
 
 def median_filter_vertex_values_two_ring(adjacency, values):
+    """Median-filter each vertex sequence over itself and its one- and two-ring neighbours."""
     filtered = np.zeros_like(values)
 
     for v in range(len(values)):
         one = adjacency[v]
         two = two_ring_neighbors(adjacency, v)
 
-        # unisci 1‑ring e 2‑ring
+        # Merge first- and second-ring neighbourhoods.
         neigh = list(one | two)
 
-        # crea array 2D: (num_neighbors+1, T)
+        # Shape: (number of neighbours + central vertex, time points).
         group = np.array([values[v]] + [values[n] for n in neigh])
 
         filtered[v] = np.median(group, axis=0)
@@ -278,6 +301,7 @@ def median_filter_vertex_values_two_ring(adjacency, values):
 
 
 def median_filter_3d(mesh): #two-ring
+    """Apply the two-ring temporal median filter to the mesh ``values`` point-data array."""
     adj = vertex_adjacency(mesh)
     values = mesh.point_data['values']
     filtered_values = median_filter_vertex_values_two_ring(adj, values)
@@ -286,57 +310,3 @@ def median_filter_3d(mesh): #two-ring
     return mesh
 
 
-if __name__ == '__main__':
-    # fai un round e un gaussian nel tempo con finestra buona e ritrova il codice del video
-    base_path = '/Volumes/vale1TB/good_data/2025-07-29/Experiment 1/3drec'
-    dicts_path = [os.path.join(base_path, 'dict1.pkl'), os.path.join(base_path,'dict2.pkl'), os.path.join(base_path, 'dict3.pkl'), os.path.join(base_path, 'dict4.pkl')]
-    dicts_cams = []
-    for path in dicts_path:
-        with open(path, 'rb') as f:
-            dicts_cams.append(pkl.load(f))
-
-    mesh = pv.read(os.path.join(base_path, 'mesh.vtk'))
-    vert_3d = list(mesh.points)
-
-    with open(os.path.join(base_path, 'pixel_intensities_tot.pkl'), 'rb') as f:
-        pixel_intensities_tot = pkl.load(f)
-
-    ref_sig = np.load(os.path.join(base_path, 'proc_signal_im1.npy'))
-    h_threshold_value = np.load(os.path.join(base_path, 'h_threshold_value.npy'))
-    with open(os.path.join(base_path,"phase.txt", "r")) as f:
-        phase = f.read()
-
-    frames_num = len(ref_sig)
-    fluorescence_values = mesh_with_values(mesh, dicts_cams, pixel_intensities_tot, frames_num)
-
-    # se vuoi il video esegui questo
-    video_path = os.path.join(base_path, "video_frames")
-    os.makedirs(video_path, exist_ok=True)
-    ap_video(fluorescence_values, mesh, frames_num, video_path)
-
-    act_dict = compute_activation_times_3d(fluorescence_values, ref_sig)
-    act_val = extimpar.compute_mean_activation(act_dict)
-
-    if isinstance(h_threshold_value, np.ndarray):
-        if h_threshold_value.ndim == 0:  # scalare numpy (0-dimensional array)
-            h_threshold_value = float(h_threshold_value.item())
-        elif h_threshold_value.size > 1:  # array multi-elemento
-            if phase.strip() == "pre stim":
-                h_threshold_value = float(h_threshold_value[0])
-            elif phase.strip() == "stim":
-                h_threshold_value = float(h_threshold_value[1])
-            else:
-                h_threshold_value = float(h_threshold_value[2])
-        else:  # array con un singolo elemento
-            h_threshold_value = float(h_threshold_value.item())
-    # Se già è uno scalare Python, mantienilo così
-
-    ttp_map, apa_map, apd_map, pacing_events = extract_maps_from_3d(fluorescence_values, h_threshold_value, frame_rate=996.3, apd_percentage=0.9)
-
-    mesh.point_data['activation'] = act_val
-    mesh.point_data['ttp'] = ttp_map
-    mesh.point_data['apa'] = apa_map
-    mesh.point_data['apd'] = apd_map
-
-    mesh.save(os.path.join(base_path, 'mesh_with_maps.vtk'))
-    print('hi')

@@ -1,7 +1,19 @@
+"""Parsing and phase labelling utilities for Panoramic experiment logs and image stacks."""
+
 import numpy as np
 
 
 def extract_infos_from_txt(file_path):
+    """Parse phase durations and repetition counts from an experiment log.
+    
+    The recorded durations are converted to frame counts using the fixed camera
+    frame rate used by the acquisition platform.
+    
+    Returns
+    -------
+    dict
+        Frame counts for the available experiment phases plus the repetition count.
+    """
     frame_rate = 996.31
     repetitions = 1
 
@@ -41,6 +53,18 @@ def extract_infos_from_txt(file_path):
 
 
 def characterize_data(data, experiment_infos):
+    """Reconcile log-derived phase lengths with the number of acquired frames.
+    
+    A label vector is produced using ``0`` for pre-stimulation, ``1`` for
+    stimulation, and ``2`` for post-stimulation. Missing trailing labels are
+    assigned to the last phase present in the experiment.
+    
+    Returns
+    -------
+    tuple
+        Updated experiment metadata, frame-phase labels, whether pre-stimulation
+        is present, and whether stimulation is present.
+    """
     data_frames_numb = data.shape[0]
 
     frames_numb_computed = 0
@@ -94,6 +118,11 @@ def characterize_data(data, experiment_infos):
 
 
 def choncator(stack, frame_phase, start, end):
+    """Remove optical-stimulation frames and their immediate temporal neighbours.
+    
+    The phase labels are restricted to the selected interval, expanded by one
+    frame on each side of every stimulation sample, and used to filter the stack.
+    """
     new_frame_phase = frame_phase[start:end]
     mask_ones = (new_frame_phase == 1)
     mask_extended = mask_ones.copy()

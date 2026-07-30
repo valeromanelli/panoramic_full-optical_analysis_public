@@ -1,47 +1,90 @@
-import pyvista as pv
-import os
-import numpy as np
-import pickle as pkl
+"""Command-line utility for projecting four camera pattern masks onto a saved 3D mesh."""
+
+from __future__ import annotations
+
+import argparse
+import pickle
+from pathlib import Path
+
 import cv2
+import pyvista as pv
+
 import ftn_tridimensional_reconstruction as tridrec
 import trid_functions as tridftn
 
 
-if __name__ == '__main__':
-    # fai un round e un gaussian nel tempo con finestra buona e ritrova il codice del video
-    base_path = '/Users/vale/Desktop/line'
+def map_patterns_to_mesh(
+    reconstruction_directory: Path,
+    pattern_paths: list[Path],
+    output_path: Path | None = None,
+) -> Path:
+    """Project four camera pattern images onto an existing reconstructed mesh.
+    
+    The function loads the saved camera-to-vertex dictionaries, resizes pattern
+    images to 192 x 192 when required, fuses their pixel values on the mesh, and
+    writes the result as a ``pattern`` point-data array.
+    
+    Returns
+    -------
+    pathlib.Path
+        Path of the saved mesh containing the mapped pattern.
+    """
+    reconstruction_directory = reconstruction_directory.resolve()
+    dictionary_paths = [
+        reconstruction_directory / f"dict_{index}.pkl" for index in range(1, 5)
+    ]
+    mesh_candidates = sorted(reconstruction_directory.glob("*.vtk"))
+    if not mesh_candidates:
+        raise FileNotFoundError("No VTK mesh was found in the reconstruction directory.")
+    if len(pattern_paths) != 4:
+        raise ValueError("Exactly four pattern images are required.")
 
-    dicts_path = [f'dict_{i}.pkl' for i in range(1, 5)]
-    dicts_cams = []
-    for path in dicts_path:
-        path = os.path.join(base_path, path)
-        with open(path, 'rb') as f:
-            dicts_cams.append(pkl.load(f))
+    camera_dictionaries = []
+    for dictionary_path in dictionary_paths:
+        with dictionary_path.open("rb") as file_handle:
+            camera_dictionaries.append(pickle.load(file_handle))
 
-    mesh_path = os.path.join(base_path, 'line.vtk')
-    # mesh_path =
+    mesh_path = mesh_candidates[0]
     mesh = pv.read(mesh_path)
-
-    patterns_paths = [f'/Volumes/vale1TB/good_data/2026-03-04/new_mask_{i}.png' for i in range(1, 5)]
-    pixel_intensities_tot = []
-
-    for path in patterns_paths:
-        path = os.path.join(base_path, path)
-        pattern = cv2.imread(path, cv2.IMREAD_UNCHANGED)
-
-        if pattern.shape[0] != 192 or pattern.shape[1] != 192:
+    pixel_intensities = []
+    for pattern_path in pattern_paths:
+        pattern = cv2.imread(str(pattern_path), cv2.IMREAD_UNCHANGED)
+        if pattern is None:
+            raise FileNotFoundError(f"Unable to read pattern image: {pattern_path}")
+        if pattern.shape[:2] != (192, 192):
             pattern = cv2.resize(pattern, (192, 192), interpolation=cv2.INTER_NEAREST)
+        values, _ = tridrec.create_pixel_value_dict(pattern)
+        pixel_intensities.append(values)
 
-        pixel_intensities, _ = tridrec.create_pixel_value_dict(pattern)
-        pixel_intensities_tot.append(pixel_intensities)
+    pattern_values, _ = tridftn.mesh_with_values(
+        mesh, camera_dictionaries, pixel_intensities, frames_number=1
+    )
+    mesh.point_data["pattern"] = pattern_values
 
-    pattern_values, _ = tridftn.mesh_with_values(mesh, dicts_cams, pixel_intensities_tot, 1)
-    mesh.point_data['pattern'] = pattern_values
-    name, ext = os.path.splitext(mesh_path)
-    output_mesh_path = name + "_pattern" + ext
-
-    mesh.save(os.path.join(output_mesh_path))
-
-
+    if output_path is None:
+        output_path = mesh_path.with_name(f"{mesh_path.stem}_pattern{mesh_path.suffix}")
+    mesh.save(output_path)
+    return output_path
 
 
+def parse_arguments() -> argparse.Namespace:
+    """Parse command-line paths for the reconstruction folder, four pattern images, and output mesh."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("reconstruction_directory", type=Path)
+    parser.add_argument("patterns", nargs=4, type=Path, metavar="PATTERN")
+    parser.add_argument("--output", type=Path, default=None)
+    return parser.parse_args()
+
+
+def main() -> int:
+    """Execute the pattern-to-mesh command-line workflow and report the saved output path."""
+    arguments = parse_arguments()
+    output_path = map_patterns_to_mesh(
+        arguments.reconstruction_directory, arguments.patterns, arguments.output
+    )
+    print(output_path)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

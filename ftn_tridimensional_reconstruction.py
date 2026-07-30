@@ -1,3 +1,5 @@
+"""Three-dimensional mesh construction, camera-to-mesh mapping, and planar unwrapping workers."""
+
 import numpy as np
 import cv2
 from PyQt6.QtCore import QThread, pyqtSignal
@@ -10,15 +12,18 @@ import trid_functions as tridftn
 
 
 def is_list_like(x):
+    """Return ``True`` for iterable non-string objects."""
     return isinstance(x, Iterable) and not isinstance(x, (str, bytes))
 
 
 def circular_kernel(radius):
+    """Create a Boolean disk with the requested integer radius."""
     y, x = np.ogrid[-radius:radius+1, -radius:radius+1]
     return x**2 + y**2 <= radius**2
 
 
 def processing_4plane(stack, mask, bin_factor, radius = 8):
+    """Median-filter a camera stack and zero all pixels outside its foreground mask."""
     if bin_factor != 1:
         mask = mask / 255
         stack = ndimage.median_filter(stack, (3, 5, 5), mode="nearest")
@@ -32,6 +37,11 @@ def processing_4plane(stack, mask, bin_factor, radius = 8):
 
 def get_edge_coordinates(img):
     # Taking a matrix of size 5 as the kernel
+    """Extract row-wise left and right boundary coordinates from a binary mask.
+    
+    The mask is eroded and subtracted from the original to obtain its boundary.
+    For each occupied row, the minimum and maximum x positions are returned.
+    """
     kernel = np.ones((7, 7), np.uint8)
 
     # finding the edges
@@ -63,6 +73,7 @@ def get_edge_coordinates(img):
 
 
 def match_lengths(a, b):
+    """Extend the shorter of two mutable coordinate lists using values from the longer list."""
     len_a = len(a)
     len_b = len(b)
 
@@ -78,6 +89,7 @@ def match_lengths(a, b):
 
 
 def pad_edges_front(min_list, max_list, target_len):
+    """Prepend extrapolated boundary coordinates until both edge lists reach ``target_len``."""
     current_len = len(min_list)
     delta = target_len - current_len
 
@@ -101,6 +113,11 @@ def pad_edges_front(min_list, max_list, target_len):
 
 def ellipses_generation(min_i_z, max_i_z, min_ii_z, max_ii_z):
     # sono nel formato (x,y)
+    """Estimate one cross-sectional ellipse from orthogonal camera boundaries.
+    
+    The returned parameters contain the centre, major and minor semiaxes, and the
+    axis along which the larger semiaxis lies.
+    """
     point_1 = (min_i_z[1], min_ii_z[1])
 
     x_dim = max_i_z[1] - min_i_z[1]
@@ -125,6 +142,11 @@ def ellipses_generation(min_i_z, max_i_z, min_ii_z, max_ii_z):
 
 
 def generate_ellipses_points(ellipses_param):
+    """Sample perimeter points from a z-ordered sequence of ellipse parameters.
+    
+    Entries marked with orientation ``"none"`` generate no useful geometry; all
+    other entries are sampled proportionally to their approximate circumference.
+    """
     points_3d = []
 
     for z, (xc, yc, a, b, orientation) in enumerate(ellipses_param):
@@ -146,6 +168,11 @@ def generate_ellipses_points(ellipses_param):
 
 
 def mesh_3D(points_3d):
+    """Reconstruct a cleaned, closed, and normal-oriented surface from a point cloud.
+    
+    PyVista surface reconstruction is followed by cleaning, hole filling, normal
+    calculation, and one linear subdivision step.
+    """
     cloud = pv.PolyData(points_3d)  # lo considera come un mesh type che ha solo vertici
     surf = cloud.reconstruct_surface()
     surf = surf.clean()                 #.triangulate()
@@ -158,6 +185,7 @@ def mesh_3D(points_3d):
 
 
 def stack_to_list(stack):
+    """Convert a NumPy stack into nested Python lists while preserving frame and row order."""
     frames_data = []
 
     for frame in stack:
@@ -173,6 +201,15 @@ def stack_to_list(stack):
 
 def create_pixel_value_dict(stack):
 
+    """Map each ``(row, column)`` pixel to its complete temporal value sequence.
+    
+    Two-dimensional input is treated as a single-frame stack.
+    
+    Returns
+    -------
+    tuple
+        Pixel-value dictionary and number of frames.
+    """
     pixel_value_dict = {}
 
     if stack.ndim == 3:
@@ -209,6 +246,12 @@ def create_pixel_value_dict(stack):
 
 
 def points_to_pixels(z_values, z_points, param_ellipses, img_dim):
+    """Associate reconstructed 3D surface points with source pixels in four camera views.
+    
+    Points are assigned to cameras according to their position relative to the
+    ellipse centre. Each mapping stores the projected pixel and a binary angular
+    visibility weight.
+    """
     dict_3 = {}
     dict_4 = {}
     dict_1 = {}
@@ -266,6 +309,7 @@ def points_to_pixels(z_values, z_points, param_ellipses, img_dim):
 
 
 def save_plot_ellipses(ellipses_param, img_dim):
+    """Save a diagnostic 3D rendering of the generated ellipse sequence."""
     fig = plt.figure()
     ax = fig.add_subplot(111, projection='3d')
 
@@ -299,12 +343,19 @@ def save_plot_ellipses(ellipses_param, img_dim):
 
 
 class CreateMeshThread(QThread):
+    """Worker that builds the heart surface mesh from the aligned camera masks."""
     ready_mesh_signal = pyqtSignal(object, object)
     def __init__(self, parent=None):
+        """Initialize the mesh-construction worker with the main application as parent."""
         super().__init__(parent)
         self.parent = parent
 
     def run(self):
+        """Derive cross-sectional ellipses from CAM 3 and CAM 4 masks and reconstruct a mesh.
+        
+        The boundary sequences are equalized, padded to the image coordinate system,
+        converted to 3D points, and emitted together with the ellipse parameters.
+        """
         mask_dim = self.parent.masks[0].shape[0]
         CAM_edges_3 = get_edge_coordinates(self.parent.masks[2])
         CAM_edges_4 = get_edge_coordinates(self.parent.masks[3])
@@ -350,19 +401,27 @@ class CreateMeshThread(QThread):
 
 
 class BlenderThread(QThread):
+    """Reserved QThread subclass for a future Blender-based mesh workflow."""
     blender_files_ready_signal = pyqtSignal()
     def __init__(self):
+        """Initialize the currently inactive Blender worker."""
         super().__init__()
 
 
 class TridMapsThread(QThread):
+    """Worker that computes activation, TTP, APA, and APD values on the 3D mesh."""
     maps_3d_generated_signal = pyqtSignal()
     def __init__(self, parent=None):
+        """Initialize the mesh-map worker with the main application as parent."""
         super().__init__(parent)
         self.parent = parent
 
     def run(self):
-        print('Inizio con le mappe 3d, tieniti forte')
+        """Compute scalar electrophysiological maps from temporal mesh fluorescence values.
+        
+        Activation delays are discretized using the selected step, shifted to start at
+        zero, and stored with TTP, APA, and APD as mesh point-data arrays.
+        """
         h_threshold = tridftn.get_h_threshold_value(self.parent.h_threshold_value, self.parent.phase)
         fluorescence_values = self.parent.mesh.point_data['values']
 
@@ -374,7 +433,7 @@ class TridMapsThread(QThread):
         elif self.parent.step == 0.5:
             act_val_discrete = np.floor(act_val * 2) / 2  # passo 0.5
 
-        act = np.where(act_val == np.nan, np.nan, act_val_discrete)
+        act = act_val_discrete
         actmin = np.nanmin(act)
         if actmin != 0:
             act = act - actmin
@@ -383,33 +442,40 @@ class TridMapsThread(QThread):
                                                                                 self.parent.frame_rate, self.parent.apd_percentage)
 
         apd_discrete = np.floor(apd_map)
-        apd = np.where(apd_map == np.nan, np.nan, apd_discrete)
+        apd = apd_discrete
 
-        self.parent.mesh.point_data.pop('values', None) #rimuove tutti i valori di fluorescenza
+        self.parent.mesh.point_data.pop('values', None)  # Remove temporal fluorescence values before storing scalar maps.
         self.parent.mesh.point_data['activation'] = act
         self.parent.mesh.point_data['ttp'] = ttp_map
         self.parent.mesh.point_data['apa'] = apa_map
         self.parent.mesh.point_data['apd'] = apd
-        # fase stim ottimizza la questione patter per aggiungee direttamente il pattern alla mesh
 
         self.maps_3d_generated_signal.emit()
         self.quit()
 
 
 class PlaneStackThread(QThread):
+    """Worker that rasterizes an unwrapped mesh and its temporal values into a 2D stack."""
     generation_finished_signal = pyqtSignal(object)
     def __init__(self, parent=None):
+        """Initialize the mesh-unwrapping rasterization worker."""
         super().__init__(parent)
         self.parent = parent
 
     def run(self):
+        """Fuse camera-derived vertex signals in UV space and fill the unwrapped mesh faces.
+        
+        UV coordinates are converted to a 192 x 192 image grid. Each polygon receives
+        the mean valid vertex signal for every frame, and low-valued pixels are set to
+        ``NaN`` before the completed stack is emitted.
+        """
         uv_dictionary = {}
 
         for index, v3d in enumerate(self.parent.vert_3d):
 
             rounded_v3d = self.parent.rounded_vertices[index]
             v2d = self.parent.blender_dict[v3d]
-            v2d = np.array(v2d)  # garantisce array numpy
+            v2d = np.array(v2d)  # Ensure a NumPy representation.
 
             # Se è 1D → trasformalo in 2D con una riga
             if v2d.ndim == 1:
@@ -419,7 +485,7 @@ class PlaneStackThread(QThread):
             total_weight = 0.0
 
             for uv_pair in v2d:  # loop su tutte le coppie UV associate
-                uv_pair = np.ravel(uv_pair)  # garantisce [u,v] 1D
+                uv_pair = np.ravel(uv_pair)  # Flatten each UV coordinate to a one-dimensional pair.
 
                 """weighted_sum = np.zeros(self.parent.frames_number, dtype=np.float32)
                 total_weight = 0.0"""
@@ -441,17 +507,13 @@ class PlaneStackThread(QThread):
                     else:
                         continue"""
 
-                        # ---------- PROVA ---------- #
                         if np.all(pixel_values[0:2] == 0):
                             weight = 0.0
-                            print('ho assegnato peso 0')
                         elif np.all(np.isnan(pixel_values[0:3])):
                             weight = 0.0
                             pixel_values = np.zeros(self.parent.frames_number, dtype=np.float32)
-                            print("I primi tre elementi sono tutti NaN")
                         else:
                             weight = float(cam_dict[rounded_v3d]['weight'])
-                        # --------------------------- #
 
                     else:
                         pixel_values = np.zeros(self.parent.frames_number, dtype=np.float32)
@@ -466,7 +528,7 @@ class PlaneStackThread(QThread):
                     #uv_value = np.full(self.parent.frames_number, np.nan, dtype=np.float32)
                     uv_value = np.zeros(self.parent.frames_number, dtype=np.float32)
 
-                # salva nel dizionario: chiave string senza parentesi
+                # Use a stable string representation as the dictionary key.
                 key_str = ','.join(f'{x:.6f}' for x in uv_pair)
                 uv_dictionary[key_str] = uv_value.tolist()
 
@@ -479,11 +541,10 @@ class PlaneStackThread(QThread):
         for i, uv in enumerate(uv_coords):
             key = tuple(round(float(x), 6) for x in uv)
             px = int(np.clip(uv[0] * (192 - 1), 0, 192 - 1))
-            py = int(np.clip((1 - uv[1]) * (192 - 1), 0, 192 - 1))  # capovolgi Y
+            py = int(np.clip((1 - uv[1]) * (192 - 1), 0, 192 - 1))  # Convert UV coordinates to image coordinates by flipping the y-axis.
             uv_to_px[key] = (px, py)
 
-        # --- Creazione stack e lista UV a zero ---
-        #stack = np.full((self.parent.frames_number, 192, 192), np.nan, dtype=np.float32)
+        # Initialise the rasterised planar stack.
         stack = np.zeros((self.parent.frames_number, 192, 192), dtype=np.float32)
 
         for poly in faces:
@@ -506,13 +567,6 @@ class PlaneStackThread(QThread):
             vert_values = np.array(vert_values, dtype=np.float32)
             masked = np.where(vert_values == 0, np.nan, vert_values)
 
-            """if np.all(np.isnan(masked)):
-                avg_values = np.zeros(self.parent.frames_number, dtype=np.float32) #FIXME
-            else:
-                avg_values = np.nanmean(masked, axis=0)
-                if avg_values[0] > 0 and avg_values[0] < np.float32(0.85):
-                    print('bugo')"""
-
             if vert_values.size == 0 or np.all(np.isnan(masked)):
                 avg_values = np.full(self.parent.frames_number, np.nan, dtype=np.float32)
             else:
@@ -520,9 +574,6 @@ class PlaneStackThread(QThread):
 
             pts = np.array(px_coords, dtype=np.int32)
             for f in range(self.parent.frames_number):
-                """val = float(avg_values[f])
-                if val == 0:
-                    continue"""
 
                 mask = np.zeros((192, 192), dtype=np.uint8)
                 cv2.fillConvexPoly(mask, pts, 255)
@@ -531,8 +582,6 @@ class PlaneStackThread(QThread):
                 if not np.isfinite(val):
                     continue
                 stack[f][mask == 255] = float(val)
-                #stack[f][mask == 255] = val
-                #a = stack[0]
 
         stack_f = stack.astype(np.float32, copy=False)
         thr = 0.85
@@ -544,12 +593,19 @@ class PlaneStackThread(QThread):
 
 
 class TridActMapThread(QThread):
+    """Worker that computes a selected scalar or activation map on the planar unwrapped stack."""
     map_generated_signal = pyqtSignal(object)
     def __init__(self, parent=None):
+        """Initialize the planar-map worker with the main application as parent."""
         super().__init__(parent)
         self.parent = parent
 
     def run(self):
+        """Compute the map selected by ``parent.map_value`` and emit it.
+        
+        Values 1, 2, and 3 select APA, APD, and TTP. Value 4 returns beat-indexed
+        pixelwise activation maps; other values return the mean activation map.
+        """
         ref_sig = self.parent.proc_signal_im1
         base = self.parent.plane_stack[0]
         mask = np.isfinite(base)
@@ -585,8 +641,7 @@ class TridActMapThread(QThread):
                 act_m[key] = value
 
             if self.parent.map_value == 4:
-                # TODO: qui è un dizionario e deve prendere il valore che è nella checkbox dei pixelwise
-                # Inoltre ricorda di scalarlo in base a dove prende il segnale
+                # Preserve the beat-indexed maps for pixelwise activation display.
                 maps = act_m
             else:
                 mean_activation_map = extimpar.compute_mean_activation(act_m)
@@ -598,12 +653,19 @@ class TridActMapThread(QThread):
 
 
 class McRewrapThread(QThread):
+    """Worker that transfers a computed planar map back to the unwrapped 3D mesh vertices."""
     rewrap_done_signal = pyqtSignal()
     def __init__(self, parent=None):
+        """Initialize the UV-to-mesh rewrapping worker."""
         super().__init__(parent)
         self.parent = parent
 
     def run(self):
+        """Sample the planar map at every mesh UV coordinate and store the values on the mesh.
+        
+        The sampled array is attached as point data and the completion signal is
+        emitted after all vertices have been processed.
+        """
         img = self.parent.computed_map
         h, w = img.shape
 
@@ -617,7 +679,7 @@ class McRewrapThread(QThread):
 
         for i, (u, v) in enumerate(uv):
             px = int(np.clip(u * (w - 1), 0, w - 1))
-            py = int(np.clip((1 - v) * (h - 1), 0, h - 1))  # inverti asse Y
+            py = int(np.clip((1 - v) * (h - 1), 0, h - 1))  # Convert UV coordinates to image coordinates by flipping the y-axis.
             values[i] = img[py, px]
 
         # --- ASSEGNA SCALAR FIELD ---

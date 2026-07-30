@@ -1,5 +1,6 @@
+"""Extraction of activation, TTP, APA, and APD maps from processed optical-mapping stacks."""
+
 import numpy as np
-import matplotlib.pyplot as plt
 from PyQt6.QtCore import QThread, pyqtSignal
 from scipy.ndimage import gaussian_filter
 from scipy.signal import find_peaks
@@ -10,12 +11,25 @@ from scipy.interpolate import interp1d
 
 
 class ExtractApaApdThread(QThread):
+    """Worker that computes 2D electrophysiological maps for all four camera views.
+    
+    The thread smooths each processed stack inside its mask, extracts TTP, APA,
+    and APD maps, and estimates beat-wise activation delays from a common
+    reference signal.
+    """
     extracting_finished_signal = pyqtSignal(object, object, object, object)
     def __init__(self, parent=None):
+        """Initialize the parameter-extraction worker with the main application as parent."""
         super().__init__(parent)
         self.parent = parent
 
     def run(self):
+        """Compute the four-camera parameter maps and emit them to the GUI.
+        
+        The spatial Gaussian scale is adapted to the selected binning factor. A
+        phase-specific peak-distance threshold is selected when separate values are
+        available for pre-, during-, and post-stimulation data.
+        """
         filter_size_value = int(2 - 0.25 * self.parent.s_bin_factor)
 
         stack1_smoothed = masked_gaussian_filter(self.parent.processed_data[0], self.parent.masks[0], sigma_temporal=1, sigma_spatial=filter_size_value)
@@ -58,6 +72,12 @@ class ExtractApaApdThread(QThread):
 
 
 def masked_gaussian_filter(stack, mask_2d, sigma_temporal, sigma_spatial):
+    """Apply spatiotemporal Gaussian smoothing without mixing foreground and background.
+    
+    The filtered signal is divided by a correspondingly filtered mask, which
+    normalizes values close to the mask boundary. Pixels outside the mask remain
+    zero.
+    """
     stack = np.asarray(stack, dtype=np.float32)
     mask_3d = mask_2d.astype(np.float32)[None, :, :]
 
@@ -72,10 +92,16 @@ def masked_gaussian_filter(stack, mask_2d, sigma_temporal, sigma_spatial):
 
 
 def is_list_like(x):
+    """Return ``True`` for iterable non-string objects."""
     return isinstance(x, Iterable) and not isinstance(x, (str, bytes))
 
 
 def compute_local_maximum(signal, h_threshold_value):
+    """Detect action-potential peaks using an adaptive height and minimum distance.
+    
+    The peak-height threshold is halfway between the signal mean and maximum;
+    ``h_threshold_value`` controls the minimum spacing in frames.
+    """
     mean_value = np.mean(signal)
     max_value = np.max(signal)
     v_threshold_value = (max_value + mean_value) / 2
@@ -86,6 +112,7 @@ def compute_local_maximum(signal, h_threshold_value):
 
 
 def compute_local_maximum_plane(signal, h_threshold_value):
+    """Detect peaks in a planar or unwrapped signal using the signal mean as height threshold."""
     mean_value = np.mean(signal)
     peaks, _ = find_peaks(signal, height=mean_value, distance=h_threshold_value)
 
@@ -93,6 +120,11 @@ def compute_local_maximum_plane(signal, h_threshold_value):
 
 
 def compute_single_ttp(signal, peaks, frame_rate):
+    """Compute mean time-to-peak from threshold crossing to detected peak.
+    
+    For each peak, the preceding sample below 10% of the peak amplitude is found.
+    The mean frame delay is converted to milliseconds using ``frame_rate``.
+    """
     ttp_values = []
     for peak in peaks:
         threshold = signal[peak] - 0.9 * signal[peak]
@@ -113,6 +145,7 @@ def compute_single_ttp(signal, peaks, frame_rate):
 
 
 def compute_single_apa(signal, peaks):
+    """Return the mean signal amplitude at the detected action-potential peaks."""
     apa_values = []
     for peak in peaks:
         apa_values.append(signal[peak])
@@ -129,6 +162,11 @@ def compute_single_apa(signal, peaks):
 
 
 def compute_single_apd(signal, peaks, apd_percentage, frame_rate):
+    """Compute mean action-potential duration at the requested repolarization level.
+    
+    For each peak, the first subsequent sample below the percentage-derived
+    threshold is found and the delay is converted from frames to milliseconds.
+    """
     apd_values = []
     for peak in peaks:
         threshold = signal[peak] - apd_percentage * signal[peak]
@@ -149,6 +187,7 @@ def compute_single_apd(signal, peaks, apd_percentage, frame_rate):
 
 
 def pad_sublists_with_zeros(liste):
+    """Right-pad one-dimensional sequences with zeros to the maximum sequence length."""
     max_len = max(len(subl) for subl in liste)
 
     padded = []
@@ -164,6 +203,11 @@ def pad_sublists_with_zeros(liste):
 
 
 def remove_outlier_values(img):
+    """Replace extreme non-zero values in a parameter map with the valid-value mean.
+    
+    Values more than ten standard deviations above the mean are treated as
+    outliers. Zero-valued background pixels are excluded from the statistics.
+    """
     non_zero_values = img[img != 0]
 
     mean = np.mean(non_zero_values)
@@ -185,6 +229,12 @@ def remove_outlier_values(img):
 
 
 def extract_maps_from_stack(stack, h_threshold_value, frame_rate, apd_percentage):
+    """Compute TTP, APA, APD, and representative pacing events for a 3D camera stack.
+    
+    Each pixel signal is inverted, peak-detected, and summarized across beats.
+    Pixels without a usable signal remain zero. Event locations are aggregated by
+    mode across the image.
+    """
     height, width = stack.shape[1], stack.shape[2]
 
     pacing_events = []
@@ -249,6 +299,11 @@ def extract_maps_from_stack(stack, h_threshold_value, frame_rate, apd_percentage
 
 
 def extract_maps_from_stack_plane(stack, h_threshold_value, frame_rate, apd_percentage):
+    """Compute electrophysiological maps for an unwrapped stack containing NaN background.
+    
+    The calculation mirrors ``extract_maps_from_stack`` but preserves fully NaN
+    pixels as invalid rather than treating them as zero-valued background.
+    """
     height, width = stack.shape[1], stack.shape[2]
 
     pacing_events = []
@@ -322,6 +377,7 @@ def extract_maps_from_stack_plane(stack, h_threshold_value, frame_rate, apd_perc
 
 def remove_outliers_percentile(x, low=1, high=99):
 
+    """Replace values outside a configurable percentile interval with ``NaN``."""
     x = x.astype(float)
 
     p_low, p_high = np.nanpercentile(x, [low, high])
@@ -334,6 +390,11 @@ def remove_outliers_percentile(x, low=1, high=99):
 
 def compute_activation_times_planestack(stacks, reference_signal):
 
+    """Estimate beat-wise activation-delay maps for an unwrapped planar stack.
+    
+    Activation is computed by cross-correlation within a beat-centred temporal
+    window and shifted so the earliest valid pixel has delay zero.
+    """
     T = stacks.shape[0]
     window = 60
     pacing_events1 = compute_local_maximum(reference_signal, 70)
@@ -351,7 +412,7 @@ def compute_activation_times_planestack(stacks, reference_signal):
         start_cross = int(max(0, t - window))
         end_cross = int(min(T, t + frame_interval - window))
 
-        if end_cross - start_cross < 6:  # perchè 6?
+        if end_cross - start_cross < 6:  # Require enough samples for stable interpolation.
             continue
 
         activation_map = compute_activation_cross(reference_signal[start_cross:end_cross], stacks[start_cross:end_cross])
@@ -363,6 +424,11 @@ def compute_activation_times_planestack(stacks, reference_signal):
 
 
 def compute_activation_times(stacks, reference_signal):
+    """Estimate beat-wise activation delays for the concatenated four-camera image plane.
+    
+    Each activation map is divided into four equal-width camera regions and
+    returned as four dictionaries indexed by the detected beat frame.
+    """
     T = stacks.shape[0]
     dim = stacks.shape[1]
     window = 30
@@ -384,7 +450,7 @@ def compute_activation_times(stacks, reference_signal):
         start_cross = int(max(0, t - window))
         end_cross = int(min(T, t + frame_interval - window))
 
-        if end_cross - start_cross < 6: #perchè 6?
+        if end_cross - start_cross < 6:  # Require enough samples for stable interpolation.
             continue
 
         activation_map = compute_activation_cross(reference_signal[start_cross:end_cross], stacks[start_cross:end_cross])
@@ -422,6 +488,11 @@ def compute_activation_times(stacks, reference_signal):
 
 def compute_activation_cross(ref, stack_4cam):
 
+    """Estimate pixelwise delay relative to a reference signal by fine-grid cross-correlation.
+    
+    Signals are linearly interpolated at 0.1-frame spacing and searched within a
+    limited lag interval. Invalid background pixels remain ``NaN``.
+    """
     activation_4cam = np.full(stack_4cam[0].shape, np.nan)
     mask_valid = ~np.isnan(stack_4cam[0])
     coords = np.argwhere(mask_valid)
@@ -452,6 +523,7 @@ def compute_activation_cross(ref, stack_4cam):
 
 
 def compute_mean_activation(activation_dict):
+    """Average all beat-specific activation maps while ignoring ``NaN`` values."""
     stacked = []
 
     for pacing_time in activation_dict.keys():
@@ -460,38 +532,5 @@ def compute_mean_activation(activation_dict):
     mean_stacked = np.nanmean(stacked, axis=0)
 
     return mean_stacked
-
-
-if __name__ == "__main__":
-    image = np.load('stack_image.npy')
-    starting_frame = 4
-    ending_frame = 1411
-    apd_percentage = 0.5
-    selected_frames = image[starting_frame:ending_frame, :, :]
-
-    apa_values, apd_values = extract_apa_apd_from_image(selected_frames, apd_percentage)
-
-    """plt.figure(figsize=(6, 6))
-    plt.imshow(apa_values, cmap='viridis', origin='lower')  # Puoi cambiare 'viridis' con 'hot', 'plasma', etc.
-    plt.colorbar(label='APA value')
-    plt.title('APA Map')
-    plt.xlabel('X')
-    plt.ylabel('Y')
-    plt.tight_layout()
-    plt.show()"""
-
-    plt.figure(figsize=(6, 6))
-    plt.imshow(apd_values, cmap='hot', origin='lower')  # Puoi cambiare 'viridis' con 'hot', 'plasma', etc.
-    plt.colorbar(label='APD value')
-    plt.title('APD Map')
-    plt.xlabel('X')
-    plt.ylabel('Y')
-    plt.tight_layout()
-    plt.show()
-
-
-
-
-
 
 
