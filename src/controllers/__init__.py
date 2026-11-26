@@ -1,0 +1,1 @@
+"""MappePanoramic: panoramic.controllers components."""
