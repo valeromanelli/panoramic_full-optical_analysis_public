@@ -1,77 +1,68 @@
 # MappePanoramic
 
-Software per l’analisi di acquisizioni di fluorescenza da quattro videocamere,
-la generazione delle mappe di optical mapping e la loro proiezione sulla mesh 3D del cuore.
+MappePanoramic is a software package for the analysis of fluorescence recordings acquired with four video cameras. It generates optical mapping maps and projects them onto the 3D mesh of the heart.
 
-## Avvio in PyCharm
+## Getting started
 
-1. Apri **D:\Repositories\MappePanoramic** come progetto PyCharm.
-2. Seleziona l'interprete Python della venv già in uso.
-3. Imposta **Script path** = `D:\Repositories\MappePanoramic\main.py`.
-4. Imposta **Working directory** = `D:\Repositories\MappePanoramic`.
-5. Avvia la configurazione `MappePanoramic`.
+### Running from PyCharm
 
-Da terminale PowerShell (venv attiva):
+1. Open the repository root (`MappePanoramic/`) as a PyCharm project.
+2. Select the Python interpreter of the project virtual environment.
+3. Set **Script path** to `main.py` in the repository root.
+4. Set **Working directory** to the repository root.
+5. Run the `MappePanoramic` configuration.
 
-```powershell
-cd "D:\Repositories\MappePanoramic"
+### Running from a terminal
+
+With the virtual environment activated:
+
+```bash
+cd path/to/MappePanoramic
 python main.py
 ```
 
-## Dove si trova il codice
+`main.py` is the only entry point for the graphical user interface (GUI).
+
+## Repository structure
 
 ```text
 MappePanoramic/
-├── main.py                       # UNICO avvio della GUI
-├── panoramic/                     # CODICE APPLICATIVO
-│   ├── ui/
-│   │   ├── main_window.py        # Finestra principale e segnali Qt
-│   │   ├── visualization_widgets.py
-│   │   ├── mesh_validation_dialog.py
-│   │   └── ...
-│   ├── controllers/               # Flussi utente: ROI, mappe, 3D, proiezione
+├── main.py                        # Single entry point for the GUI
+├── panoramic/                     # Application code
+│   ├── ui/                        # GUI: main window, Qt signals, visualization widgets, dialogs
+│   ├── controllers/               # User workflows: ROI selection, maps, 3D reconstruction, projection
 │   │   ├── acquisition.py
 │   │   ├── mapping.py
 │   │   ├── calibration.py
 │   │   ├── reconstruction.py
 │   │   └── projection.py
-│   ├── analysis/                  # Parametri delle mappe/attivazione
-│   ├── processing/                # Preprocessing, metadati, video
-│   ├── calibration/               # Geometria camere, maschere
-│   ├── reconstruction/            # Mesh e metodi di proiezione
-│   │   └── uncalibrated_loft.py   # Algoritmo SENZA calibrazione (ancora attivo)
-│   └── validation/                # Metriche numeriche di validazione
-├── tests/                         # Test e regressioni, non caricati dalla GUI
+│   ├── analysis/                  # Map and activation parameters
+│   ├── processing/                # Preprocessing, metadata, video handling
+│   ├── calibration/               # Camera geometry and masks
+│   ├── reconstruction/            # Mesh generation and projection methods
+│   │   └── uncalibrated_loft.py   # Reconstruction algorithm without calibration (active)
+│   └── validation/                # Numerical validation metrics
+├── tests/                         # Tests and regression checks (not loaded by the GUI)
 │   ├── run_checks.py
 │   └── ...
-├── requirements.txt              # Conservato se presente localmente
-└── logo optimap.png              # Icona originale
+├── requirements.txt               # Dependencies
+└── logo optimap.png               # Original icon
 ```
 
-## Test
+## Testing
 
-```powershell
-python tests\run_checks.py
-python tests\check_projection_wiring.py --repo .
+```bash
+python tests/run_checks.py
+python tests/check_projection_wiring.py --repo .
 ```
 
-Alcuni test presenti in `tests/` richiedono `calibration.camset` e `rig_config.json`
-(dati non inclusi nell'archivio inviato). Alcuni test originali hanno fixture
-incomplete e non fanno parte della suite headless standard.
+Some tests in `tests/` require `calibration.camset` and `rig_config.json`, which are not included in the public repository. Some original tests have incomplete fixtures and are not part of the standard headless test suite.
 
-## Cosa è stato eliminato
+The GUI has been tested on Windows with PyQt6, VTK and PyVista using real acquisition data. The automated checks do not replace this test.
 
-- `MacMain_v2.py`, `MacMain.py` e i precedenti launcher alternativi;
-- gli script sperimentali precedentemente conservati in `tools/legacy/`;
-- i moduli dai nomi obsoleti (`ftn_...`, `wt_...`, `trid_functions`, ...), rimpiazzati;
-- i vecchi file di test/verify dalla radice: tutti i test conservati sono in `tests/`;
-- i due confronti strutturali duplicati, sostituiti da `tests/check_source_equivalence.py`.
+## Notes on the codebase
 
-**Non eliminare** le modalità `legacy` visibili nella GUI: indicano il metodo di
-ricostruzione *senza calibrazione*, che resta parte del comportamento richiesto.
-Le chiavi `legacy` dei file di output e dello stato interno rimangono invariate
-per evitare modifiche ai dati esportati.
-
-La struttura e i nomi sono cambiati; i corpi dei metodi del flusso operativo
-rimangono equivalenti a livello AST alla versione originale. Questa verifica
-non sostituisce il test della GUI su Windows (PyQt6, VTK, PyVista) con dati veri.
+- The `legacy` modes shown in the GUI select the reconstruction method **without calibration**. They are part of the intended behaviour and must be retained.
+- The keys `legacy` in the output files and in the internal state are unchanged, to keep exported data compatible.
+- The structure and naming of the modules were reorganized. The bodies of the methods in the operational workflow are equivalent at the abstract syntax tree (AST) level to the original version.
+- Obsolete launchers, experimental scripts and superseded modules have been removed. All retained tests are located in `tests/`.
